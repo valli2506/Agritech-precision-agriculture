@@ -1,5 +1,0 @@
-package com.agriculture.analytics.client;
-
-public interface IrrigationClient {
-
-}

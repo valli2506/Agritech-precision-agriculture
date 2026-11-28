@@ -1,3 +1,4 @@
+
 package com.agriculture.authentication.service;
 
 import com.agriculture.authentication.dto.LoginRequest;
@@ -26,42 +27,34 @@ public class AuthService {
         this.jwtService = jwtService;
     }
 
+    // REGISTER
     public String register(RegisterRequest request) {
 
-        if (userRepository.existsByUsername(
-                request.getUsername())) {
-
-            throw new RuntimeException(
-                    "Username already exists"
-            );
+        if (userRepository.existsByUsername(request.getUsername())) {
+            throw new RuntimeException("Username already exists");
         }
 
-        if (userRepository.existsByEmail(
-                request.getEmail())) {
-
-            throw new RuntimeException(
-                    "Email already exists"
-            );
+        if (userRepository.existsByEmail(request.getEmail())) {
+            throw new RuntimeException("Email already exists");
         }
 
         User user = new User();
 
         user.setUsername(request.getUsername());
-
         user.setPassword(
-                passwordEncoder.encode(
-                        request.getPassword()
-                )
+                passwordEncoder.encode(request.getPassword())
         );
-
         user.setEmail(request.getEmail());
-        user.setRole(request.getRole().toUpperCase());
+
+        // Public registration always assigns FARMER role
+        user.setRole("FARMER");
 
         userRepository.save(user);
 
-        return "User registered successfully";
+        return "Farmer registered successfully";
     }
 
+    // LOGIN
     public String login(LoginRequest request) {
 
         User user = userRepository
@@ -80,7 +73,9 @@ public class AuthService {
             );
         }
 
+        // Generate JWT with User ID, Username and Role
         return jwtService.generateToken(
+                user.getId(),
                 user.getUsername(),
                 user.getRole()
         );

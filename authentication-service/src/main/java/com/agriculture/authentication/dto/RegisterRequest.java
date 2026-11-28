@@ -1,3 +1,4 @@
+
 package com.agriculture.authentication.dto;
 
 import jakarta.validation.constraints.Email;
@@ -14,9 +15,6 @@ public class RegisterRequest {
     @Email
     @NotBlank
     private String email;
-
-    @NotBlank
-    private String role;
 
     public String getUsername() {
         return username;
@@ -40,13 +38,5 @@ public class RegisterRequest {
 
     public void setEmail(String email) {
         this.email = email;
-    }
-
-    public String getRole() {
-        return role;
-    }
-
-    public void setRole(String role) {
-        this.role = role;
     }
 }

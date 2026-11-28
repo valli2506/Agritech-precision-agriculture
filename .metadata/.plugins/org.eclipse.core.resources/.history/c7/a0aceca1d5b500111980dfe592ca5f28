@@ -1,5 +1,0 @@
-package com.agriculture.sensor.repository;
-
-public class SensorRepository {
-
-}

@@ -1,3 +1,4 @@
+
 package com.agriculture.authentication.security;
 
 import io.jsonwebtoken.Jwts;
@@ -25,10 +26,12 @@ public class JwtService {
         );
     }
 
-    public String generateToken(String username, String role) {
+    // Generate JWT with User ID, Username and Role
+    public String generateToken(Long userId, String username, String role) {
 
         return Jwts.builder()
                 .subject(username)
+                .claim("userId", userId)
                 .claim("role", role)
                 .issuedAt(new Date())
                 .expiration(
@@ -38,6 +41,7 @@ public class JwtService {
                 .compact();
     }
 
+    // Extract username from JWT
     public String extractUsername(String token) {
 
         return Jwts.parser()

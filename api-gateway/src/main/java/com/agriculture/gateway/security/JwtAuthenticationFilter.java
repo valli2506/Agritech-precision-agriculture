@@ -1,3 +1,4 @@
+
 package com.agriculture.gateway.security;
 
 import io.jsonwebtoken.Claims;
@@ -7,9 +8,13 @@ import io.jsonwebtoken.security.Keys;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
+import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 
@@ -17,9 +22,12 @@ import reactor.core.publisher.Mono;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
 
 @Component
-public class JwtAuthenticationFilter implements GlobalFilter {
+public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
 
     @Value("${jwt.secret}")
     private String secret;
@@ -31,6 +39,11 @@ public class JwtAuthenticationFilter implements GlobalFilter {
     }
 
     @Override
+    public int getOrder() {
+        return -1;
+    }
+
+    @Override
     public Mono<Void> filter(
             ServerWebExchange exchange,
             GatewayFilterChain chain) {
@@ -39,10 +52,9 @@ public class JwtAuthenticationFilter implements GlobalFilter {
                 .getURI()
                 .getPath();
 
-        System.out.println("🔥 JWT FILTER: " + path);
-
-        // Login and registration don't need JWT
-        if (path.startsWith("/api/auth/")) {
+        // Allow login and registration without JWT
+        if (path.equals("/api/auth/login")
+                || path.equals("/api/auth/register")) {
             return chain.filter(exchange);
         }
 
@@ -51,48 +63,60 @@ public class JwtAuthenticationFilter implements GlobalFilter {
                 .getHeaders()
                 .getFirst(HttpHeaders.AUTHORIZATION);
 
-        System.out.println("AUTH HEADER = " + authHeader);
-
-        // JWT missing
-        if (authHeader == null ||
-                !authHeader.startsWith("Bearer ")) {
-
-            return unauthorized(
-                    exchange,
-                    "Missing JWT token"
-            );
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            return unauthorized(exchange, "Missing or invalid token");
         }
 
-        // Remove "Bearer "
-        String token = authHeader.substring(7);
-
         try {
+            String token = authHeader.substring(7);
 
-            // Validate JWT
+            // Validate JWT token
             Claims claims = Jwts.parser()
                     .verifyWith(getKey())
                     .build()
                     .parseSignedClaims(token)
                     .getPayload();
 
+            // Extract username
             String username = claims.getSubject();
-            String role = claims.get("role", String.class);
 
-            System.out.println("JWT USER = " + username);
-            System.out.println("JWT ROLE = " + role);
+            if (username == null || username.isBlank()) {
+                return unauthorized(exchange, "Invalid username");
+            }
 
-            // Store user information
-            exchange.getAttributes()
-                    .put("username", username);
+            // Extract user ID
+            Object userIdClaim = claims.get("userId");
 
-            exchange.getAttributes()
-                    .put("role", role);
+            if (!(userIdClaim instanceof Number)) {
+                return unauthorized(exchange, "Invalid user ID");
+            }
 
-            // ADMIN authorization
-            if (path.startsWith("/api/admin/")) {
+            final Long userId =
+                    ((Number) userIdClaim).longValue();
 
-                if (!"ADMIN".equalsIgnoreCase(role)) {
+            if (userId <= 0) {
+                return unauthorized(exchange, "Invalid user ID");
+            }
 
+            // Extract and validate role
+            String extractedRole = claims.get("role", String.class);
+
+            if (extractedRole == null || extractedRole.isBlank()) {
+                return forbidden(exchange, "Invalid user role");
+            }
+
+            final String role =
+                    extractedRole.toUpperCase(Locale.ROOT);
+
+            if (!role.equals("ADMIN") && !role.equals("FARMER")) {
+                return forbidden(exchange, "Invalid user role");
+            }
+
+            // ADMIN can access all APIs
+            if (path.equals("/api/admin")
+                    || path.startsWith("/api/admin/")) {
+
+                if (!role.equals("ADMIN")) {
                     return forbidden(
                             exchange,
                             "Admin access required"
@@ -100,73 +124,144 @@ public class JwtAuthenticationFilter implements GlobalFilter {
                 }
             }
 
-            // Continue request
-            return chain.filter(exchange);
+            // FARMER access restrictions
+            if (role.equals("FARMER")) {
+
+                // Farmer cannot access Admin APIs
+                if (path.equals("/api/admin")
+                        || path.startsWith("/api/admin/")) {
+                    return forbidden(
+                            exchange,
+                            "Farmers cannot access Admin APIs"
+                    );
+                }
+
+                // Farmer has read-only access
+                if (!HttpMethod.GET.equals(
+                        exchange.getRequest().getMethod())) {
+                    return forbidden(
+                            exchange,
+                            "Farmers have read-only access"
+                    );
+                }
+
+                // Farmer can access only these modules
+                if (!isFarmerAllowedPath(path)) {
+                    return forbidden(
+                            exchange,
+                            "Access denied for this module"
+                    );
+                }
+            }
+
+            // Forward authenticated user details to services
+            ServerHttpRequest modifiedRequest = exchange.getRequest()
+                    .mutate()
+                    .headers(headers -> {
+
+                        // Remove client-provided identity headers
+                        headers.remove("X-Authenticated-User-Id");
+                        headers.remove("X-Authenticated-Username");
+                        headers.remove("X-Authenticated-Role");
+
+                        headers.set(
+                                "X-Authenticated-User-Id",
+                                userId.toString()
+                        );
+
+                        headers.set(
+                                "X-Authenticated-Username",
+                                username
+                        );
+
+                        headers.set(
+                                "X-Authenticated-Role",
+                                role
+                        );
+                    })
+                    .build();
+
+            ServerWebExchange modifiedExchange = exchange.mutate()
+                    .request(modifiedRequest)
+                    .build();
+
+            return chain.filter(modifiedExchange);
 
         } catch (Exception e) {
 
-            e.printStackTrace();
-
-            return unauthorized(
-                    exchange,
-                    "Invalid or expired JWT token"
+            System.out.println(
+                    "JWT VALIDATION FAILED: "
+                            + e.getClass().getSimpleName()
             );
+
+            return unauthorized(exchange, "Invalid or expired token");
         }
     }
 
+    // Farmer allowed API paths
+    private boolean isFarmerAllowedPath(String path) {
+
+        List<String> allowedPaths = List.of(
+                "/api/farms",
+                "/api/sensors",
+                "/api/weather",
+                "/api/crops",
+                "/api/irrigation",
+                "/api/analytics"
+        );
+
+        return allowedPaths.stream().anyMatch(
+                allowed -> path.equals(allowed)
+                        || path.startsWith(allowed + "/")
+        );
+    }
+
+    // 401 Unauthorized response
     private Mono<Void> unauthorized(
             ServerWebExchange exchange,
             String message) {
 
-        exchange.getResponse()
-                .setStatusCode(HttpStatus.UNAUTHORIZED);
-
-        exchange.getResponse()
-                .getHeaders()
-                .add(
-                        HttpHeaders.CONTENT_TYPE,
-                        "application/json"
-                );
-
-        String response =
-                "{\"error\":\"" + message + "\"}";
-
-        DataBuffer buffer = exchange.getResponse()
-                .bufferFactory()
-                .wrap(
-                        response.getBytes(
-                                StandardCharsets.UTF_8
-                        )
-                );
-
-        return exchange.getResponse()
-                .writeWith(Mono.just(buffer));
+        return writeError(
+                exchange,
+                HttpStatus.UNAUTHORIZED,
+                message
+        );
     }
 
+    // 403 Forbidden response
     private Mono<Void> forbidden(
             ServerWebExchange exchange,
             String message) {
 
-        exchange.getResponse()
-                .setStatusCode(HttpStatus.FORBIDDEN);
+        return writeError(
+                exchange,
+                HttpStatus.FORBIDDEN,
+                message
+        );
+    }
 
-        exchange.getResponse()
-                .getHeaders()
-                .add(
-                        HttpHeaders.CONTENT_TYPE,
-                        "application/json"
-                );
+    // Write JSON error response
+    private Mono<Void> writeError(
+            ServerWebExchange exchange,
+            HttpStatus status,
+            String message) {
 
-        String response =
-                "{\"error\":\"" + message + "\"}";
+        exchange.getResponse().setStatusCode(status);
+
+        exchange.getResponse().getHeaders()
+                .setContentType(MediaType.APPLICATION_JSON);
+
+        String responseBody =
+                "{\"status\":" + status.value()
+                        + ",\"message\":\"" + message + "\"}";
+
+        byte[] bytes = responseBody.getBytes(
+                StandardCharsets.UTF_8
+        );
 
         DataBuffer buffer = exchange.getResponse()
                 .bufferFactory()
-                .wrap(
-                        response.getBytes(
-                                StandardCharsets.UTF_8
-                        )
-                );
+                .wrap(bytes);
 
         return exchange.getResponse()
                 .writeWith(Mono.just(buffer));
