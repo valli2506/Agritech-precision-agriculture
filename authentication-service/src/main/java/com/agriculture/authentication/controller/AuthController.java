@@ -39,7 +39,10 @@ public class AuthController {
         String token = authService.login(request);
 
         return ResponseEntity.ok(
-                Map.of("token", token)
+                Map.of(
+                		"message", "Token generated successfully",
+                		"token", token
+                	)
         );
     }
 }
